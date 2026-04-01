@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams, useNavigate } from 'react-router-dom'
 import axios from 'axios'
+import ReactMarkdown from 'react-markdown'
 
 const ALLOWED_TYPES = ['AUTO', 'HABITATION', 'VOYAGE', 'PREVOYANCE']
 /** En dev, requêtes via le proxy Vite (`/api` → 8080) : même origine, multipart fiable */
@@ -70,6 +71,42 @@ const formatCoverage = (parsed) => {
   const n = Number(v)
   if (n <= 0) return parsed?.finalDecision === 'MANUAL_REVIEW' ? 'À préciser après examen' : '0%'
   return `${Math.round(n * 100)}%`
+}
+
+/** Carte pour afficher la réponse brute des endpoints analyze-claim / analyze-image */
+function PreAnalysisCard({ title, subtitle, response }) {
+  if (!response || response.content == null || response.content === '') return null
+  const parsed = extractAiJson(response.content)
+  const ok = response.success !== false
+  /** Réponse « image » : souvent markdown + JSON en fin — on privilégie le rendu markdown */
+  const looksLikeImageMarkdown = /\*\*[^*]+\*\*/.test(response.content)
+  const showJsonOnly = parsed && !looksLikeImageMarkdown
+
+  return (
+    <div className="pre-analysis-card">
+      <div className="pre-analysis-card-head">
+        <h4>{title}</h4>
+        {response.modelUsed && (
+          <span className="pre-analysis-chip" title={response.modelUsed}>
+            {response.modelUsed}
+          </span>
+        )}
+        <span className={ok ? 'pre-analysis-chip pre-analysis-chip--ok' : 'pre-analysis-chip pre-analysis-chip--err'}>
+          {ok ? 'Succès' : 'Échec'}
+        </span>
+      </div>
+      {subtitle && (
+        <p className="text-muted" style={{ margin: '0 0 0.75rem', fontSize: '0.88rem' }}>{subtitle}</p>
+      )}
+      {showJsonOnly ? (
+        <pre className="pre-analysis-json-preview">{JSON.stringify(parsed, null, 2)}</pre>
+      ) : (
+        <div className="pre-analysis-md">
+          <ReactMarkdown>{response.content}</ReactMarkdown>
+        </div>
+      )}
+    </div>
+  )
 }
 
 export default function DeclarationSinistrePage() {
@@ -145,6 +182,8 @@ export default function DeclarationSinistrePage() {
     try {
       let preImageContent = null
       let preClaimContent = null
+      let preImageResponse = null
+      let preClaimResponse = null
       const primaryPhoto = photos.length > 0 && photos[0]?.size > 0 ? photos[0] : null
 
       // ── STEP 1: Analyze image (endpoint dédié) ─────────────────────
@@ -157,7 +196,8 @@ export default function DeclarationSinistrePage() {
         const imageRes = await axios.post(`${API_BASE}/api/assistant/v1/analyze-image`, imageForm, {
           headers: { Authorization: `Bearer ${token}` }
         })
-        preImageContent = imageRes?.data?.content || null
+        preImageResponse = imageRes?.data ?? null
+        preImageContent = preImageResponse?.content || null
       }
 
       // ── STEP 2: Analyze claim (pipeline dédié) ──────────────────────
@@ -174,7 +214,8 @@ export default function DeclarationSinistrePage() {
       const claimRes = await axios.post(`${API_BASE}/api/assistant/v1/analyze-claim`, claimForm, {
         headers: { Authorization: `Bearer ${token}` }
       })
-      preClaimContent = claimRes?.data?.content || null
+      preClaimResponse = claimRes?.data ?? null
+      preClaimContent = preClaimResponse?.content || null
 
       // ── STEP 3: Save sinistre in DB + orchestration ─────────────────
       setLoadingStep('💾 Enregistrement du sinistre...')
@@ -237,7 +278,9 @@ export default function DeclarationSinistrePage() {
 
       setAiResult({
         raw: { content: sinistreData.aiAnalysis },
-        parsed: parsedContent
+        parsed: parsedContent,
+        preClaim: preClaimResponse,
+        preImage: preImageResponse
       })
 
       setForm(createInitialForm(selectedType))
@@ -388,11 +431,33 @@ export default function DeclarationSinistrePage() {
         </article>
       </section>
 
-      {/* ── AI Result card ── */}
+      {/* ── AI Result: pré-analyses + synthèse finale ── */}
       {aiResult && (
         <section className="section container">
+          {(aiResult.preClaim || aiResult.preImage) && (
+            <div className="pre-analysis-section">
+              <h3 className="pre-analysis-section-title">🔬 Pré-analyses NVIDIA (étapes intermédiaires)</h3>
+              <p className="text-muted" style={{ margin: '-0.5rem 0 1rem', fontSize: '0.95rem' }}>
+                Réponses des endpoints <code>analyze-claim</code> et <code>analyze-image</code> avant
+                l&apos;enregistrement définitif du dossier.
+              </p>
+              <div className="pre-analysis-grid">
+                <PreAnalysisCard
+                  title="📋 Pré-analyse sinistre"
+                  subtitle="POST /api/assistant/v1/analyze-claim — pipeline couverture + synthèse"
+                  response={aiResult.preClaim}
+                />
+                <PreAnalysisCard
+                  title="🖼️ Analyse de l’image"
+                  subtitle="POST /api/assistant/v1/analyze-image — vision (dommages, cohérence)"
+                  response={aiResult.preImage}
+                />
+              </div>
+            </div>
+          )}
+
           <article className="ai-result-card" style={{ maxWidth: '860px', margin: '0 auto' }}>
-            <h3 className="ai-result-title">⚡ Analyse NVIDIA AI — Résultat</h3>
+            <h3 className="ai-result-title">⚡ Synthèse finale — déclaration enregistrée</h3>
 
             {/* Quick save confirmation */}
             {savedSinistre && (
