@@ -4,6 +4,7 @@ import org.springframework.data.annotation.Id;
 import org.springframework.data.mongodb.core.mapping.Document;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Document(collection = "sinistres")
 public class Sinistre {
@@ -20,6 +21,8 @@ public class Sinistre {
     private String aiAnalysis; // Synthèse de l'Orchestrateur
     private int scoreConfiance;
     private String imageUrl;
+    /** Noms des fichiers documents joints à la déclaration */
+    private List<String> pieceJointesNoms;
 
     public String getId() {
         return id;
@@ -107,5 +110,13 @@ public class Sinistre {
 
     public void setImageUrl(String imageUrl) {
         this.imageUrl = imageUrl;
+    }
+
+    public List<String> getPieceJointesNoms() {
+        return pieceJointesNoms;
+    }
+
+    public void setPieceJointesNoms(List<String> pieceJointesNoms) {
+        this.pieceJointesNoms = pieceJointesNoms;
     }
 }

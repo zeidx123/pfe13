@@ -24,8 +24,18 @@ public class NvidiaProperties {
     /** Default document/CV model */
     private String defaultDocumentModel = NvidiaModel.NEMOTRON_TABLE_STRUCTURE.name();
 
-    /** Global timeout for API calls (increased to 120s for multi-agent safety) */
+    /** Global timeout for API calls (single HTTP request; pipeline runs several sequentially) */
     private int timeoutSeconds = 120;
+
+    /**
+     * Lighter chat model used when the primary model fails (timeout / error) to
+     * finish the pipeline faster.
+     */
+    private String fastFallbackChatModel = NvidiaModel.LLAMA_3_1_8B.name();
+
+    /** Max chars sent for contract + pièces jointes in prompts (keeps payloads fast) */
+    private int maxContractChars = 6000;
+    private int maxSupportingDocChars = 8000;
 
     /** Whether to enable streaming responses by default */
     private boolean streamingEnabled = false;
@@ -69,6 +79,30 @@ public class NvidiaProperties {
 
     public void setTimeoutSeconds(int timeoutSeconds) {
         this.timeoutSeconds = timeoutSeconds;
+    }
+
+    public NvidiaModel getFastFallbackChatModel() {
+        return NvidiaModel.valueOf(fastFallbackChatModel);
+    }
+
+    public void setFastFallbackChatModel(String fastFallbackChatModel) {
+        this.fastFallbackChatModel = fastFallbackChatModel;
+    }
+
+    public int getMaxContractChars() {
+        return maxContractChars;
+    }
+
+    public void setMaxContractChars(int maxContractChars) {
+        this.maxContractChars = maxContractChars;
+    }
+
+    public int getMaxSupportingDocChars() {
+        return maxSupportingDocChars;
+    }
+
+    public void setMaxSupportingDocChars(int maxSupportingDocChars) {
+        this.maxSupportingDocChars = maxSupportingDocChars;
     }
 
     public boolean isStreamingEnabled() {

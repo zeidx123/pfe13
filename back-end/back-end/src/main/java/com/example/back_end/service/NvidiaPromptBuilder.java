@@ -30,6 +30,11 @@ public class NvidiaPromptBuilder {
             sb.append(req.getLegalDocumentText()).append("\n\n");
         }
 
+        if (req.getSupportingDocumentsText() != null && !req.getSupportingDocumentsText().isBlank()) {
+            sb.append("=== PIÈCES JOINTES (EXTRAITS FOURNIS PAR L'ASSURÉ) ===\n");
+            sb.append(req.getSupportingDocumentsText()).append("\n\n");
+        }
+
         if (req.getRagContext() != null && !req.getRagContext().isBlank()) {
             sb.append("=== MOST RELEVANT RETRIEVED PASSAGES (RAG) ===\n");
             sb.append(req.getRagContext()).append("\n\n");
@@ -64,24 +69,35 @@ public class NvidiaPromptBuilder {
     }
 
     /**
-     * Builds the orchestrator prompt combining agent outputs.
+     * Builds the orchestrator prompt: déclaration + pièces + JSON agents pour une synthèse cohérente.
      */
     public String buildOrchestratorPrompt(
+            String insuredDeclaration,
             String claimAnalysisJson,
             String imageAnalysisJson,
             String claimType,
-            String insuredId) {
-        return "=== CLAIM METADATA ===\n" +
-                "Claim type: " + claimType + "\n" +
-                "Insured ID: " + insuredId + "\n\n" +
-                "=== CLAIM ANALYSIS AGENT OUTPUT ===\n" +
+            String insuredId,
+            String documentsExcerpt) {
+        String safeDecl = insuredDeclaration != null && !insuredDeclaration.isBlank() ? insuredDeclaration : "(aucune description détaillée)";
+        String safeDocs = documentsExcerpt != null && !documentsExcerpt.isBlank() ? documentsExcerpt
+                : "(aucun texte extrait des pièces jointes)";
+        String safeImage = imageAnalysisJson != null && !imageAnalysisJson.isBlank() ? imageAnalysisJson
+                : "{\"note\":\"Pas d'analyse vision disponible\",\"severityLevel\":\"UNKNOWN\",\"confidenceScore\":0.0}";
+
+        return "=== ASSURGO — DONNÉES BRUTES DU DOSSIER ===\n" +
+                "Type de sinistre: " + (claimType != null ? claimType : "NON PRÉCISÉ") + "\n" +
+                "Référence assuré / dossier (interne): " + (insuredId != null ? insuredId : "N/A") + "\n\n" +
+                "=== DÉCLARATION DE L'ASSURÉ (champ texte formulaire) ===\n" +
+                safeDecl + "\n\n" +
+                "=== EXTRAITS DES PIÈCES JOINTES (factures, constats, PDF, etc.) ===\n" +
+                safeDocs + "\n\n" +
+                "=== SORTIE AGENT COUVERTURE & CONTRAT (JSON) ===\n" +
                 claimAnalysisJson + "\n\n" +
-                "=== IMAGE ANALYSIS AGENT OUTPUT ===\n" +
-                (imageAnalysisJson != null ? imageAnalysisJson
-                        : "{\"severityLevel\":\"UNKNOWN\",\"confidenceScore\":0.0}")
-                +
-                "\n\n---\n" +
-                "Synthesize both results and produce the final orchestration JSON decision now.";
+                "=== SORTIE AGENT ANALYSE PHOTO (JSON) ===\n" +
+                safeImage + "\n\n" +
+                "---\n" +
+                "Tu es l'orchestrateur AssurGo : croise description, pièces et image. " +
+                "Produis le JSON final (decision, scores, pourcentages et textes) en respectant tes règles de cohérence.";
     }
 
     /**

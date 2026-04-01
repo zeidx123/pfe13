@@ -7,17 +7,23 @@ import org.springframework.stereotype.Service;
 public class OrchestratorAgent {
 
     private final ClaimOrchestrationService claimOrchestrationService;
+    private final ClaimAnalysisFallbackService claimAnalysisFallbackService;
 
-    public OrchestratorAgent(ClaimOrchestrationService claimOrchestrationService) {
+    public OrchestratorAgent(ClaimOrchestrationService claimOrchestrationService,
+            ClaimAnalysisFallbackService claimAnalysisFallbackService) {
         this.claimOrchestrationService = claimOrchestrationService;
+        this.claimAnalysisFallbackService = claimAnalysisFallbackService;
     }
 
     /**
      * Point d'entrée pour la déclaration de sinistre standard.
      * Appelle le pipeline NVIDIA 3-agents (Analyse, Vision, Décision).
      */
+    /**
+     * @param insuredId CIN ou identifiant assuré (contexte dossier AssurGo)
+     */
     public String processClaim(String userMessage, org.springframework.web.multipart.MultipartFile imageFile,
-            String contractContent, String claimType) {
+            String contractContent, String claimType, String supportingDocumentsText, String insuredId) {
 
         try {
             String imageBase64 = null;
@@ -26,6 +32,8 @@ public class OrchestratorAgent {
                 imageBase64 = java.util.Base64.getEncoder().encodeToString(imageFile.getBytes());
                 imageMime = imageFile.getContentType();
             }
+
+            String id = (insuredId != null && !insuredId.isBlank()) ? insuredId : "unknown";
 
             // Utilise le pipeline complet NVIDIA
             NvidiaResponse response = claimOrchestrationService.processClaim(
@@ -36,16 +44,19 @@ public class OrchestratorAgent {
                     "", // RAG context
                     imageBase64,
                     imageMime,
-                    "unknown");
+                    id,
+                    supportingDocumentsText != null ? supportingDocumentsText : "");
 
             if (response.isSuccess()) {
                 return response.getContent();
-            } else {
-                return "⚠️ L'analyse NVIDIA a échoué: " + response.getErrorMessage();
             }
 
+            return claimAnalysisFallbackService.buildFallbackOrchestratorJson(userMessage, claimType, null, null,
+                    response.getErrorMessage());
+
         } catch (Exception e) {
-            return "🆘 **Mode de Secours Activé**\n\nNous avons bien reçu votre déclaration. L'analyse détaillée est en cours de traitement par nos experts.\nScore de Confiance de Couverture : 75%";
+            return claimAnalysisFallbackService.buildFallbackOrchestratorJson(userMessage, claimType, null, null,
+                    e.getClass().getSimpleName() + ": " + e.getMessage());
         }
     }
 }

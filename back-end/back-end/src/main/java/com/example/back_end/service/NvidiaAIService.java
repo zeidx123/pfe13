@@ -15,8 +15,12 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.stereotype.Service;
 import org.springframework.web.reactive.function.client.WebClient;
 import org.springframework.web.reactive.function.client.WebClientResponseException;
+import reactor.util.retry.Retry;
 
+import java.io.IOException;
+import java.net.SocketTimeoutException;
 import java.time.Duration;
+import java.util.concurrent.TimeoutException;
 
 /**
  * Core NVIDIA AI service.
@@ -121,6 +125,12 @@ public class NvidiaAIService {
                     .retrieve()
                     .bodyToMono(String.class)
                     .timeout(Duration.ofSeconds(props.getTimeoutSeconds()))
+                    .retryWhen(Retry.backoff(2, Duration.ofSeconds(3))
+                            .maxBackoff(Duration.ofSeconds(30))
+                            .filter(this::isRetriableNetworkError)
+                            .doBeforeRetry(
+                                    s -> log.warn("[NvidiaAI] Retry {} for {}: {}", s.totalRetries() + 1,
+                                            model.modelId, s.failure().toString())))
                     .block();
 
             if (rawResponse == null || rawResponse.isBlank()) {
@@ -166,6 +176,11 @@ public class NvidiaAIService {
                 .retrieve()
                 .bodyToMono(String.class)
                 .timeout(Duration.ofSeconds(props.getTimeoutSeconds()))
+                .retryWhen(Retry.backoff(2, Duration.ofSeconds(3))
+                        .maxBackoff(Duration.ofSeconds(30))
+                        .filter(this::isRetriableNetworkError)
+                        .doBeforeRetry(s -> log.warn("[NvidiaAI] CV retry {}: {}", s.totalRetries() + 1,
+                                s.failure().toString())))
                 .block();
 
         try {
@@ -196,6 +211,11 @@ public class NvidiaAIService {
                 .retrieve()
                 .bodyToMono(String.class)
                 .timeout(Duration.ofSeconds(props.getTimeoutSeconds()))
+                .retryWhen(Retry.backoff(2, Duration.ofSeconds(3))
+                        .maxBackoff(Duration.ofSeconds(30))
+                        .filter(this::isRetriableNetworkError)
+                        .doBeforeRetry(s -> log.warn("[NvidiaAI] Embed retry {}: {}", s.totalRetries() + 1,
+                                s.failure().toString())))
                 .block();
 
         try {
@@ -239,5 +259,26 @@ public class NvidiaAIService {
         if (model.defaultMaxTokens > 0)
             return model.defaultMaxTokens;
         return 2048;
+    }
+
+    /**
+     * Reactor timeouts, IO errors, and connection drops — safe to retry once or twice.
+     */
+    private boolean isRetriableNetworkError(Throwable t) {
+        Throwable c = t;
+        for (int i = 0; i < 6 && c != null; i++) {
+            if (c instanceof TimeoutException || c instanceof SocketTimeoutException)
+                return true;
+            if (c instanceof IOException)
+                return true;
+            String name = c.getClass().getName();
+            if (name.contains("PrematureCloseException") || name.contains("TimeoutException"))
+                return true;
+            String msg = c.getMessage();
+            if (msg != null && msg.contains("Did not observe any item or terminal signal"))
+                return true;
+            c = c.getCause();
+        }
+        return false;
     }
 }

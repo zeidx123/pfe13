@@ -7,6 +7,9 @@ import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.time.LocalDateTime;
+import java.util.Arrays;
+import java.util.List;
+import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/sinistres")
@@ -26,7 +29,9 @@ public class SinistreController {
             @RequestParam("description") String description,
             @RequestParam("lieu") String lieu,
             @RequestParam("date") String dateStr,
-            @RequestParam(value = "image", required = false) MultipartFile image) {
+            @RequestParam(value = "image", required = false) MultipartFile image,
+            @RequestParam(value = "images", required = false) MultipartFile[] images,
+            @RequestParam(value = "documents", required = false) MultipartFile[] documents) {
 
         LocalDateTime date;
         try {
@@ -35,8 +40,22 @@ public class SinistreController {
             System.out.println("FALLBACK DATE: " + dateStr);
             date = LocalDateTime.now();
         }
-        Sinistre result = sinistreService.declarerSinistre(cin, typeSinistre, description, lieu, date, image);
+        List<MultipartFile> imageParts = normalizeParts(images);
+        List<MultipartFile> docParts = normalizeParts(documents);
+        System.out.println("DEBUG declarer multipart: imageField=" + (image != null && !image.isEmpty()) + " imagesParts="
+                + imageParts.size() + " documentsParts=" + docParts.size());
+        Sinistre result = sinistreService.declarerSinistre(cin, typeSinistre, description, lieu, date, image, imageParts,
+                docParts);
 
         return ResponseEntity.ok(result);
+    }
+
+    private static List<MultipartFile> normalizeParts(MultipartFile[] parts) {
+        if (parts == null || parts.length == 0) {
+            return List.of();
+        }
+        return Arrays.stream(parts)
+                .filter(f -> f != null && !f.isEmpty())
+                .collect(Collectors.toList());
     }
 }

@@ -31,7 +31,7 @@ public class AssistantController {
             @RequestParam("message") String message,
             @RequestParam(value = "image", required = false) org.springframework.web.multipart.MultipartFile image) {
 
-        String response = orchestratorAgent.processClaim(message, image, "", "");
+        String response = orchestratorAgent.processClaim(message, image, "", "", "", "assistant-demo");
         return ResponseEntity.ok(response);
     }
 }

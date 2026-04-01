@@ -77,7 +77,7 @@ public class NvidiaAssistantController {
 
             NvidiaResponse response = orchestrationService.processClaim(
                     claimDescription, claimType, contractSummary,
-                    legalDocumentText, ragContext, imageBase64, imageMime, insuredId);
+                    legalDocumentText, ragContext, imageBase64, imageMime, insuredId, "");
 
             return ResponseEntity.ok(response);
         } catch (Exception e) {

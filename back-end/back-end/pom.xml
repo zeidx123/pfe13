@@ -46,6 +46,13 @@
 			<artifactId>spring-boot-starter-webflux</artifactId>
 		</dependency>
 
+		<!-- Charge un fichier .env local (NVIDIA_API_KEY, etc.) sans l'exposer au dépôt -->
+		<dependency>
+			<groupId>io.github.cdimascio</groupId>
+			<artifactId>dotenv-java</artifactId>
+			<version>3.0.2</version>
+		</dependency>
+
 		<!-- Swagger UI / OpenAPI 3 — for Postman import and API docs -->
 		<dependency>
 			<groupId>org.springdoc</groupId>

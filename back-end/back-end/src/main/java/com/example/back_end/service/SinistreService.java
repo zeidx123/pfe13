@@ -6,14 +6,20 @@ import com.example.back_end.model.Utilisateur;
 import com.example.back_end.repository.ContratReferenceRepository;
 import com.example.back_end.repository.SinistreRepository;
 import com.example.back_end.repository.UtilisateurRepository;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.text.PDFTextStripper;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
+import java.util.ArrayList;
 import java.util.List;
 
 @Service
 public class SinistreService {
+
+    private static final int MAX_SUPPORTING_DOC_CHARS = 14000;
 
     private final SinistreRepository sinistreRepository;
     private final UtilisateurRepository utilisateurRepository;
@@ -31,10 +37,14 @@ public class SinistreService {
     }
 
     public Sinistre declarerSinistre(String cin, String typeSinistre, String description, String lieu,
-            LocalDateTime date, MultipartFile image) {
+            LocalDateTime date, MultipartFile image, List<MultipartFile> images, List<MultipartFile> documents) {
         System.out.println("DEBUG SINISTRE: Debut declaration pour CIN=" + cin);
 
         try {
+            MultipartFile primaryImage = resolvePrimaryImage(image, images);
+            String supportingExtract = buildSupportingDocumentsExtract(documents);
+            List<String> pieceNoms = collectOriginalFilenames(documents);
+
             // 1. Trouver l'utilisateur
             List<Utilisateur> users = utilisateurRepository.findByCin(cin);
             Utilisateur user = users.isEmpty() ? null : users.get(0);
@@ -56,9 +66,10 @@ public class SinistreService {
                 }
             }
 
-            // 2. Lancer l'analyse (avec fallback interne déja implémenté dans
-            // OrchestratorAgent)
-            String aiAnalysis = orchestratorAgent.processClaim(description, image, contractContent, typeSinistre);
+            // 2. Lancer l'analyse (description enrichie lieu/date pour cohérence agents)
+            String declarationBlock = buildDeclarationForAi(description, lieu, date);
+            String aiAnalysis = orchestratorAgent.processClaim(declarationBlock, primaryImage, contractContent,
+                    typeSinistre, supportingExtract, cin);
 
             // 3. Score
             int score = extractScore(aiAnalysis);
@@ -75,8 +86,11 @@ public class SinistreService {
             sinistre.setScoreConfiance(score);
             sinistre.setStatut("PENDING");
 
-            if (image != null && !image.isEmpty()) {
-                sinistre.setImageUrl("uploads/" + image.getOriginalFilename());
+            if (primaryImage != null && !primaryImage.isEmpty()) {
+                sinistre.setImageUrl("uploads/" + primaryImage.getOriginalFilename());
+            }
+            if (!pieceNoms.isEmpty()) {
+                sinistre.setPieceJointesNoms(pieceNoms);
             }
 
             return sinistreRepository.save(sinistre);
@@ -121,5 +135,93 @@ public class SinistreService {
             return 60; // Score de confiance par défaut
         }
         return 75; // Score par défaut pour les analyses qualitatives
+    }
+
+    private static MultipartFile resolvePrimaryImage(MultipartFile image, List<MultipartFile> images) {
+        if (image != null && !image.isEmpty()) {
+            return image;
+        }
+        if (images != null) {
+            for (MultipartFile f : images) {
+                if (f != null && !f.isEmpty()) {
+                    return f;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static List<String> collectOriginalFilenames(List<MultipartFile> documents) {
+        List<String> noms = new ArrayList<>();
+        if (documents == null) {
+            return noms;
+        }
+        for (MultipartFile doc : documents) {
+            if (doc != null && !doc.isEmpty()) {
+                String n = doc.getOriginalFilename();
+                noms.add(n != null && !n.isBlank() ? n : "piece-jointe");
+            }
+        }
+        return noms;
+    }
+
+    private static String buildSupportingDocumentsExtract(List<MultipartFile> documents) {
+        if (documents == null || documents.isEmpty()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (MultipartFile doc : documents) {
+            if (doc == null || doc.isEmpty()) {
+                continue;
+            }
+            String name = doc.getOriginalFilename() != null ? doc.getOriginalFilename() : "fichier";
+            String extracted = extractPlainTextFromMultipart(doc);
+            if (!extracted.isBlank()) {
+                sb.append("--- Fichier: ").append(name).append(" ---\n");
+                sb.append(extracted.trim()).append("\n\n");
+            }
+        }
+        String full = sb.toString();
+        if (full.length() > MAX_SUPPORTING_DOC_CHARS) {
+            return full.substring(0, MAX_SUPPORTING_DOC_CHARS) + "\n… [extrait tronqué pour limite de contexte IA]";
+        }
+        return full;
+    }
+
+    private static String buildDeclarationForAi(String description, String lieu, LocalDateTime date) {
+        StringBuilder b = new StringBuilder();
+        if (lieu != null && !lieu.isBlank()) {
+            b.append("Lieu déclaré de l'incident : ").append(lieu.trim()).append("\n");
+        }
+        if (date != null) {
+            b.append("Date déclarée de l'incident : ").append(date.toLocalDate()).append("\n");
+        }
+        b.append("\nDescription du sinistre (assuré) :\n");
+        b.append(description != null && !description.isBlank() ? description.trim() : "(non renseignée)");
+        return b.toString();
+    }
+
+    private static String extractPlainTextFromMultipart(MultipartFile file) {
+        try {
+            String ct = file.getContentType();
+            String name = file.getOriginalFilename() != null ? file.getOriginalFilename() : "";
+            byte[] bytes = file.getBytes();
+            boolean isPdf = (ct != null && "application/pdf".equalsIgnoreCase(ct))
+                    || name.toLowerCase().endsWith(".pdf");
+            if (isPdf) {
+                try (PDDocument pdf = PDDocument.load(bytes)) {
+                    PDFTextStripper stripper = new PDFTextStripper();
+                    return stripper.getText(pdf);
+                }
+            }
+            boolean isText = (ct != null && ct.toLowerCase().startsWith("text/"))
+                    || name.toLowerCase().endsWith(".txt");
+            if (isText) {
+                return new String(bytes, StandardCharsets.UTF_8);
+            }
+        } catch (Exception e) {
+            System.out.println("WARN extraction pièce jointe: " + e.getMessage());
+        }
+        return "";
     }
 }

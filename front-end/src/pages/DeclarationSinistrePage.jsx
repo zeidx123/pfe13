@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams, useNavigate } from 'react-router-dom'
 import axios from 'axios'
 
 const ALLOWED_TYPES = ['AUTO', 'HABITATION', 'VOYAGE', 'PREVOYANCE']
-const API = 'http://localhost:8080'
+/** En dev, requêtes via le proxy Vite (`/api` → 8080) : même origine, multipart fiable */
+const API_BASE = import.meta.env.DEV ? '' : 'http://localhost:8080'
+const DEFAULT_VISION_MODEL = 'LLAMA_3_2_11B_VISION'
 
 const TYPE_LABELS = {
   AUTO: 'Accident automobile',
@@ -37,6 +39,39 @@ const parseFraudRisk = (risk) => {
   return map[risk] || risk || 'N/A'
 }
 
+/** Extrait le premier objet JSON valide de la réponse IA (markdown, texte autour, etc.) */
+const extractAiJson = (raw) => {
+  if (raw == null || typeof raw !== 'string') return null
+  let cleaned = raw.replace(/```json\s*/gi, '').replace(/```\s*/g, '').trim()
+  const first = cleaned.indexOf('{')
+  const last = cleaned.lastIndexOf('}')
+  if (first >= 0 && last > first) cleaned = cleaned.slice(first, last + 1)
+  try {
+    return JSON.parse(cleaned)
+  } catch {
+    return null
+  }
+}
+
+const formatGlobalConfidence = (parsed) => {
+  const v = parsed?.globalConfidenceScore
+  if (v === undefined || v === null || Number.isNaN(Number(v))) return 'Non communiquée'
+  const n = Number(v)
+  if (n <= 0 && parsed?.finalDecision === 'MANUAL_REVIEW') return 'En attente d\'analyse complète'
+  const pct = Math.round(n * 100)
+  return `${pct}%`
+}
+
+const formatCoverage = (parsed) => {
+  const v = parsed?.coveragePercentageApplied
+  if (v === undefined || v === null || Number.isNaN(Number(v))) {
+    return parsed?.finalDecision === 'MANUAL_REVIEW' ? 'À préciser après examen' : null
+  }
+  const n = Number(v)
+  if (n <= 0) return parsed?.finalDecision === 'MANUAL_REVIEW' ? 'À préciser après examen' : '0%'
+  return `${Math.round(n * 100)}%`
+}
+
 export default function DeclarationSinistrePage() {
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
@@ -55,6 +90,8 @@ export default function DeclarationSinistrePage() {
   const [savedSinistre, setSavedSinistre] = useState(null) // DB save result
   const [error, setError] = useState('')
   const [userProfile, setUserProfile] = useState(null)
+  const photoInputRef = useRef(null)
+  const docInputRef = useRef(null)
 
   // ── Load user profile on mount ──────────────────────────────────────
   useEffect(() => {
@@ -62,7 +99,7 @@ export default function DeclarationSinistrePage() {
       const token = localStorage.getItem('token')
       if (!token) { navigate('/login'); return }
       try {
-        const res = await axios.get(`${API}/api/utilisateurs/me`, {
+        const res = await axios.get(`${API_BASE}/api/utilisateurs/me`, {
           headers: { Authorization: `Bearer ${token}` }
         })
         setUserProfile(res.data)
@@ -106,18 +143,84 @@ export default function DeclarationSinistrePage() {
     }
 
     try {
-      // ── STEP 1: Save sinistre in DB ─────────────────────────────────
+      let preImageContent = null
+      let preClaimContent = null
+      const primaryPhoto = photos.length > 0 && photos[0]?.size > 0 ? photos[0] : null
+
+      // ── STEP 1: Analyze image (endpoint dédié) ─────────────────────
+      if (primaryPhoto) {
+        setLoadingStep('🖼️ Analyse de la photo du sinistre...')
+        const imageForm = new FormData()
+        imageForm.append('image', primaryPhoto, primaryPhoto.name || 'photo.jpg')
+        imageForm.append('model', DEFAULT_VISION_MODEL)
+        imageForm.append('prompt', `Analyse photo sinistre ${form.typeSinistre}. Retourne un JSON structuré et factuel.`)
+        const imageRes = await axios.post(`${API_BASE}/api/assistant/v1/analyze-image`, imageForm, {
+          headers: { Authorization: `Bearer ${token}` }
+        })
+        preImageContent = imageRes?.data?.content || null
+      }
+
+      // ── STEP 2: Analyze claim (pipeline dédié) ──────────────────────
+      setLoadingStep('🧠 Pré-analyse NVIDIA du dossier...')
+      const claimForm = new FormData()
+      claimForm.append(
+        'claimDescription',
+        `Type: ${form.typeSinistre}\nLieu: ${form.lieuIncident}\nDate: ${form.dateIncident}\nDescription: ${form.description}`
+      )
+      claimForm.append('claimType', form.typeSinistre)
+      claimForm.append('contractSummary', form.numeroContrat || '')
+      claimForm.append('insuredId', userProfile.cin || 'unknown')
+      if (primaryPhoto) claimForm.append('damageImage', primaryPhoto, primaryPhoto.name || 'photo.jpg')
+      const claimRes = await axios.post(`${API_BASE}/api/assistant/v1/analyze-claim`, claimForm, {
+        headers: { Authorization: `Bearer ${token}` }
+      })
+      preClaimContent = claimRes?.data?.content || null
+
+      // ── STEP 3: Save sinistre in DB + orchestration ─────────────────
       setLoadingStep('💾 Enregistrement du sinistre...')
       const formData = new FormData()
       formData.append('cin', userProfile.cin)
       formData.append('typeSinistre', form.typeSinistre)
-      formData.append('description', form.description)
+      let enrichedDescription = form.description
+      if (preClaimContent || preImageContent) {
+        enrichedDescription += '\n\n--- Pré-analyses IA (endpoints dédiés) ---\n'
+      }
+      if (preClaimContent) {
+        enrichedDescription += `\n[analyze-claim]\n${preClaimContent}\n`
+      }
+      if (preImageContent) {
+        enrichedDescription += `\n[analyze-image]\n${preImageContent}\n`
+      }
+      formData.append('description', enrichedDescription)
       formData.append('lieu', form.lieuIncident)
       formData.append('date', `${form.dateIncident}T00:00:00`)
-      if (photos.length > 0) formData.append('image', photos[0])
+      // Fichiers : 3e argument = nom de fichier (obligatoire pour que Spring reçoive les parts)
+      photos.forEach((file) => {
+        if (file && file.size > 0) {
+          formData.append('images', file, file.name || 'photo.jpg')
+        }
+      })
+      if (photos.length > 0 && photos[0]?.size > 0) {
+        formData.append('image', photos[0], photos[0].name || 'photo.jpg')
+      }
+      documents.forEach((file) => {
+        if (file && file.size > 0) {
+          formData.append('documents', file, file.name || 'document.pdf')
+        }
+      })
 
-      const saveRes = await axios.post(`${API}/api/sinistres/declarer`, formData, {
-        headers: { 'Content-Type': 'multipart/form-data', Authorization: `Bearer ${token}` }
+      const saveRes = await axios.post(`${API_BASE}/api/sinistres/declarer`, formData, {
+        headers: { Authorization: `Bearer ${token}` },
+        // Laisse le navigateur définir multipart + boundary (axios ne doit pas forcer Content-Type)
+        transformRequest: [(data, headers) => {
+          if (headers) {
+            delete headers['Content-Type']
+            delete headers['content-type']
+          }
+          return data
+        }],
+        maxBodyLength: Infinity,
+        maxContentLength: Infinity
       })
       const sinistreData = saveRes.data
       setSavedSinistre(sinistreData)
@@ -128,17 +231,8 @@ export default function DeclarationSinistrePage() {
       // Parse the JSON string NVIDIA returns inside `aiAnalysis`
       let parsedContent = null
       if (sinistreData.aiAnalysis) {
-        try {
-          // Nettoyage des balises markdown si présentes
-          const cleaned = sinistreData.aiAnalysis
-            .replace(/```json\n?/g, '')
-            .replace(/```\n?/g, '')
-            .trim()
-          parsedContent = JSON.parse(cleaned)
-        } catch (e) {
-          console.warn("Échec du parsing JSON de l'analyse IA:", e)
-          parsedContent = null
-        }
+        parsedContent = extractAiJson(sinistreData.aiAnalysis)
+        if (!parsedContent) console.warn('Échec du parsing JSON de l\'analyse IA')
       }
 
       setAiResult({
@@ -149,6 +243,8 @@ export default function DeclarationSinistrePage() {
       setForm(createInitialForm(selectedType))
       setPhotos([])
       setDocuments([])
+      if (photoInputRef.current) photoInputRef.current.value = ''
+      if (docInputRef.current) docInputRef.current.value = ''
 
     } catch (err) {
       console.error('Erreur déclaration:', err)
@@ -247,7 +343,13 @@ export default function DeclarationSinistrePage() {
             <div className="sinistre-upload-grid">
               <label>
                 📷 Photos du dommage
-                <input type="file" accept="image/*" multiple onChange={e => setPhotos(Array.from(e.target.files || []))} />
+                <input
+                  ref={photoInputRef}
+                  type="file"
+                  accept="image/*"
+                  multiple
+                  onChange={e => setPhotos(Array.from(e.target.files || []))}
+                />
                 <small style={{ color: photos.length > 0 ? '#22c55e' : 'inherit' }}>
                   {photos.length > 0 ? `✅ ${photos.length} photo(s) — analysée(s) par IA vision` : 'Aucune photo sélectionnée'}
                 </small>
@@ -255,7 +357,12 @@ export default function DeclarationSinistrePage() {
 
               <label>
                 📄 Documents (contrat, facture...)
-                <input type="file" multiple onChange={e => setDocuments(Array.from(e.target.files || []))} />
+                <input
+                  ref={docInputRef}
+                  type="file"
+                  multiple
+                  onChange={e => setDocuments(Array.from(e.target.files || []))}
+                />
                 <small style={{ color: documents.length > 0 ? '#22c55e' : 'inherit' }}>
                   {documents.length > 0 ? `✅ ${documents.length} document(s)` : 'Aucun document sélectionné'}
                 </small>
@@ -314,11 +421,9 @@ export default function DeclarationSinistrePage() {
 
                 {/* Key metrics grid */}
                 <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginBottom: '1.25rem' }}>
-                  {aiResult.parsed.globalConfidenceScore != null && (
-                    <div className="ai-confidence-badge">
-                      Confiance globale : {Math.round(aiResult.parsed.globalConfidenceScore * 100)}%
-                    </div>
-                  )}
+                  <div className="ai-confidence-badge">
+                    Confiance globale : {formatGlobalConfidence(aiResult.parsed)}
+                  </div>
                   {aiResult.parsed.fraudRiskLevel && (
                     <div className="ai-confidence-badge" style={{ background: 'rgba(239,68,68,0.1)' }}>
                       Risque fraude : {parseFraudRisk(aiResult.parsed.fraudRiskLevel)}
@@ -329,9 +434,9 @@ export default function DeclarationSinistrePage() {
                       Indemnisation estimée : <strong>{aiResult.parsed.finalIndemnificationAmount.toLocaleString()} {aiResult.parsed.currency || 'TND'}</strong>
                     </div>
                   )}
-                  {aiResult.parsed.coveragePercentageApplied != null && (
+                  {formatCoverage(aiResult.parsed) && (
                     <div className="ai-confidence-badge">
-                      Couverture appliquée : {Math.round(aiResult.parsed.coveragePercentageApplied * 100)}%
+                      Couverture appliquée : {formatCoverage(aiResult.parsed)}
                     </div>
                   )}
                 </div>

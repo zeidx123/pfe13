@@ -35,6 +35,8 @@ public class NvidiaRequest {
     private String claimType; // e.g. "AUTO", "HABITATION", "SANTE"
     private String contractSummary; // summary of user's contract
     private String legalDocumentText; // relevant legal clauses for this claim type
+    /** Extracted text from PDF / pièces jointes uploadées par l'assuré */
+    private String supportingDocumentsText;
 
     private NvidiaRequest() {
     }
@@ -108,6 +110,11 @@ public class NvidiaRequest {
             return this;
         }
 
+        public Builder supportingDocumentsText(String s) {
+            req.supportingDocumentsText = s;
+            return this;
+        }
+
         public NvidiaRequest build() {
             if (req.model == null)
                 throw new IllegalStateException("model is required");
@@ -166,5 +173,9 @@ public class NvidiaRequest {
 
     public String getLegalDocumentText() {
         return legalDocumentText;
+    }
+
+    public String getSupportingDocumentsText() {
+        return supportingDocumentsText;
     }
 }
