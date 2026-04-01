@@ -1,0 +1,384 @@
+import { useEffect, useMemo, useState } from 'react'
+import { useSearchParams, useNavigate } from 'react-router-dom'
+import axios from 'axios'
+
+const ALLOWED_TYPES = ['AUTO', 'HABITATION', 'VOYAGE', 'PREVOYANCE']
+const API = 'http://localhost:8080'
+
+const TYPE_LABELS = {
+  AUTO: 'Accident automobile',
+  HABITATION: 'Sinistre habitation',
+  VOYAGE: 'Sinistre voyage',
+  PREVOYANCE: 'Sinistre prévoyance'
+}
+
+const createInitialForm = (typeSinistre = 'AUTO') => ({
+  typeSinistre,
+  numeroContrat: '',
+  dateIncident: '',
+  lieuIncident: '',
+  description: ''
+})
+
+const getTodayString = () => new Date().toISOString().split('T')[0]
+
+// ── Helpers to parse NVIDIA JSON response ────────────────────────────
+const parseDecision = (decision) => {
+  const map = {
+    AUTO_APPROVED: { label: 'Approuvé automatiquement', color: '#22c55e' },
+    AUTO_REJECTED: { label: 'Rejeté automatiquement', color: '#ef4444' },
+    MANUAL_REVIEW: { label: 'En révision manuelle', color: '#f59e0b' }
+  }
+  return map[decision] || { label: decision || 'En cours d\'analyse', color: '#6366f1' }
+}
+
+const parseFraudRisk = (risk) => {
+  const map = { NONE: '✅ Aucun', LOW: '🟡 Faible', MEDIUM: '🟠 Moyen', HIGH: '🔴 Élevé' }
+  return map[risk] || risk || 'N/A'
+}
+
+export default function DeclarationSinistrePage() {
+  const [searchParams] = useSearchParams()
+  const navigate = useNavigate()
+
+  const selectedType = useMemo(() => {
+    const type = (searchParams.get('type') || '').toUpperCase()
+    return ALLOWED_TYPES.includes(type) ? type : 'AUTO'
+  }, [searchParams])
+
+  const [form, setForm] = useState(() => createInitialForm(selectedType))
+  const [photos, setPhotos] = useState([])
+  const [documents, setDocuments] = useState([])
+  const [isLoading, setIsLoading] = useState(false)
+  const [loadingStep, setLoadingStep] = useState('') // message shown during loading
+  const [aiResult, setAiResult] = useState(null)     // parsed NVIDIA response
+  const [savedSinistre, setSavedSinistre] = useState(null) // DB save result
+  const [error, setError] = useState('')
+  const [userProfile, setUserProfile] = useState(null)
+
+  // ── Load user profile on mount ──────────────────────────────────────
+  useEffect(() => {
+    const fetchProfile = async () => {
+      const token = localStorage.getItem('token')
+      if (!token) { navigate('/login'); return }
+      try {
+        const res = await axios.get(`${API}/api/utilisateurs/me`, {
+          headers: { Authorization: `Bearer ${token}` }
+        })
+        setUserProfile(res.data)
+        setForm(prev => ({
+          ...prev,
+          numeroContrat: res.data.numeroContrat || '',
+          typeSinistre: selectedType
+        }))
+      } catch (err) {
+        console.error('Erreur profile:', err)
+        setError('Impossible de charger votre profil. Veuillez vous reconnecter.')
+      }
+    }
+    fetchProfile()
+  }, [selectedType, navigate])
+
+  const handleChange = (e) => {
+    const { name, value } = e.target
+    setForm(prev => ({ ...prev, [name]: value }))
+  }
+
+  // ── Submit handler: DB save → NVIDIA AI analysis ─────────────────────
+  const handleSubmit = async (e) => {
+    e.preventDefault()
+    setIsLoading(true)
+    setError('')
+    setAiResult(null)
+    setSavedSinistre(null)
+
+    if (form.dateIncident > getTodayString()) {
+      setError("La date de l'incident ne peut pas être une date future.")
+      setIsLoading(false)
+      return
+    }
+
+    const token = localStorage.getItem('token')
+    if (!token || !userProfile) {
+      setError('Session expirée. Veuillez vous reconnecter.')
+      setIsLoading(false)
+      return
+    }
+
+    try {
+      // ── STEP 1: Save sinistre in DB ─────────────────────────────────
+      setLoadingStep('💾 Enregistrement du sinistre...')
+      const formData = new FormData()
+      formData.append('cin', userProfile.cin)
+      formData.append('typeSinistre', form.typeSinistre)
+      formData.append('description', form.description)
+      formData.append('lieu', form.lieuIncident)
+      formData.append('date', `${form.dateIncident}T00:00:00`)
+      if (photos.length > 0) formData.append('image', photos[0])
+
+      const saveRes = await axios.post(`${API}/api/sinistres/declarer`, formData, {
+        headers: { 'Content-Type': 'multipart/form-data', Authorization: `Bearer ${token}` }
+      })
+      const sinistreData = saveRes.data
+      setSavedSinistre(sinistreData)
+
+      // ── STEP 2: Extraction de l'analyse IA déjà effectuée par le backend ─
+      setLoadingStep('🤖 Lecture de l\'analyse IA NVIDIA...')
+
+      // Parse the JSON string NVIDIA returns inside `aiAnalysis`
+      let parsedContent = null
+      if (sinistreData.aiAnalysis) {
+        try {
+          // Nettoyage des balises markdown si présentes
+          const cleaned = sinistreData.aiAnalysis
+            .replace(/```json\n?/g, '')
+            .replace(/```\n?/g, '')
+            .trim()
+          parsedContent = JSON.parse(cleaned)
+        } catch (e) {
+          console.warn("Échec du parsing JSON de l'analyse IA:", e)
+          parsedContent = null
+        }
+      }
+
+      setAiResult({
+        raw: { content: sinistreData.aiAnalysis },
+        parsed: parsedContent
+      })
+
+      setForm(createInitialForm(selectedType))
+      setPhotos([])
+      setDocuments([])
+
+    } catch (err) {
+      console.error('Erreur déclaration:', err)
+      const msg = err.response?.data?.message || err.response?.data || "Une erreur est survenue lors de la déclaration."
+      setError(msg)
+    } finally {
+      setIsLoading(false)
+      setLoadingStep('')
+    }
+  }
+
+  // ── Render ────────────────────────────────────────────────────────────
+  const decisionInfo = aiResult?.parsed?.finalDecision
+    ? parseDecision(aiResult.parsed.finalDecision)
+    : null
+
+  return (
+    <main className="sinistre-page">
+      {/* ── Hero ── */}
+      <section className="section container products-section">
+        <p className="section-kicker">Déclaration sinistre</p>
+        <h1 className="section-title">Déclarez votre dossier en ligne</h1>
+        <p className="text-muted sinistre-intro">
+          Chargez vos justificatifs et photos. Notre IA <strong>NVIDIA</strong> analyse votre dossier
+          instantanément pour accélérer le traitement.
+        </p>
+      </section>
+
+      {/* ── Form card ── */}
+      <section className="section container">
+        <article className="auth-card sinistre-card">
+          <h2>Formulaire de déclaration — {TYPE_LABELS[form.typeSinistre] || form.typeSinistre}</h2>
+
+          <form className="auth-form" onSubmit={handleSubmit}>
+            {/* Type */}
+            <label>
+              Type de sinistre
+              <select name="typeSinistre" value={form.typeSinistre} onChange={handleChange}>
+                {Object.entries(TYPE_LABELS).map(([val, label]) => (
+                  <option key={val} value={val}>{label}</option>
+                ))}
+              </select>
+            </label>
+
+            {/* Contrat */}
+            <label>
+              Numéro de contrat
+              <input
+                name="numeroContrat"
+                value={form.numeroContrat}
+                onChange={handleChange}
+                placeholder="Ex: CTR-2026-001"
+                required
+              />
+            </label>
+
+            {/* Date */}
+            <label>
+              Date de l'incident
+              <input
+                type="date"
+                name="dateIncident"
+                value={form.dateIncident}
+                onChange={handleChange}
+                max={getTodayString()}
+                required
+              />
+            </label>
+
+            {/* Lieu */}
+            <label>
+              Lieu de l'incident
+              <input
+                name="lieuIncident"
+                value={form.lieuIncident}
+                onChange={handleChange}
+                placeholder="Ville, adresse..."
+                required
+              />
+            </label>
+
+            {/* Description */}
+            <label>
+              Description du sinistre
+              <textarea
+                className="contact-textarea"
+                name="description"
+                value={form.description}
+                onChange={handleChange}
+                placeholder="Expliquez ce qui s'est passé avec le plus de détails possible..."
+                required
+              />
+            </label>
+
+            {/* Uploads */}
+            <div className="sinistre-upload-grid">
+              <label>
+                📷 Photos du dommage
+                <input type="file" accept="image/*" multiple onChange={e => setPhotos(Array.from(e.target.files || []))} />
+                <small style={{ color: photos.length > 0 ? '#22c55e' : 'inherit' }}>
+                  {photos.length > 0 ? `✅ ${photos.length} photo(s) — analysée(s) par IA vision` : 'Aucune photo sélectionnée'}
+                </small>
+              </label>
+
+              <label>
+                📄 Documents (contrat, facture...)
+                <input type="file" multiple onChange={e => setDocuments(Array.from(e.target.files || []))} />
+                <small style={{ color: documents.length > 0 ? '#22c55e' : 'inherit' }}>
+                  {documents.length > 0 ? `✅ ${documents.length} document(s)` : 'Aucun document sélectionné'}
+                </small>
+              </label>
+            </div>
+
+            <button type="submit" className="primary auth-submit" disabled={isLoading}>
+              {isLoading ? loadingStep || 'Analyse en cours...' : '🚀 Envoyer et analyser avec NVIDIA AI'}
+            </button>
+          </form>
+
+          {/* Error */}
+          {error && <p className="auth-switch error-message">{error}</p>}
+
+          {/* DB save confirmation (shown while AI is running) */}
+          {savedSinistre && !aiResult && isLoading && (
+            <div className="ai-result-card" style={{ borderColor: '#6366f1', marginTop: '1.5rem' }}>
+              <p style={{ color: '#6366f1', fontWeight: 600 }}>
+                ✅ Sinistre enregistré (ref: {savedSinistre.id?.slice(-8) || 'N/A'}) — Analyse NVIDIA en cours...
+              </p>
+            </div>
+          )}
+        </article>
+      </section>
+
+      {/* ── AI Result card ── */}
+      {aiResult && (
+        <section className="section container">
+          <article className="ai-result-card" style={{ maxWidth: '860px', margin: '0 auto' }}>
+            <h3 className="ai-result-title">⚡ Analyse NVIDIA AI — Résultat</h3>
+
+            {/* Quick save confirmation */}
+            {savedSinistre && (
+              <p style={{ color: '#22c55e', marginBottom: '1rem' }}>
+                ✅ Dossier enregistré avec le statut <strong>{savedSinistre.statut}</strong>
+                {savedSinistre.typeSinistre && ` · ${savedSinistre.typeSinistre}`}
+              </p>
+            )}
+
+            {aiResult.parsed ? (
+              <div className="ai-result-content">
+                {/* Decision badge */}
+                {decisionInfo && (
+                  <div style={{
+                    display: 'inline-block',
+                    background: decisionInfo.color,
+                    color: '#fff',
+                    padding: '6px 18px',
+                    borderRadius: '999px',
+                    fontWeight: 700,
+                    marginBottom: '1.25rem'
+                  }}>
+                    {decisionInfo.label}
+                  </div>
+                )}
+
+                {/* Key metrics grid */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1rem', marginBottom: '1.25rem' }}>
+                  {aiResult.parsed.globalConfidenceScore != null && (
+                    <div className="ai-confidence-badge">
+                      Confiance globale : {Math.round(aiResult.parsed.globalConfidenceScore * 100)}%
+                    </div>
+                  )}
+                  {aiResult.parsed.fraudRiskLevel && (
+                    <div className="ai-confidence-badge" style={{ background: 'rgba(239,68,68,0.1)' }}>
+                      Risque fraude : {parseFraudRisk(aiResult.parsed.fraudRiskLevel)}
+                    </div>
+                  )}
+                  {aiResult.parsed.finalIndemnificationAmount != null && (
+                    <div className="ai-confidence-badge" style={{ background: 'rgba(34,197,94,0.1)' }}>
+                      Indemnisation estimée : <strong>{aiResult.parsed.finalIndemnificationAmount.toLocaleString()} {aiResult.parsed.currency || 'TND'}</strong>
+                    </div>
+                  )}
+                  {aiResult.parsed.coveragePercentageApplied != null && (
+                    <div className="ai-confidence-badge">
+                      Couverture appliquée : {Math.round(aiResult.parsed.coveragePercentageApplied * 100)}%
+                    </div>
+                  )}
+                </div>
+
+                {/* Message to insured */}
+                {aiResult.parsed.insuredNotification?.body && (
+                  <div style={{
+                    background: 'rgba(99,102,241,0.08)',
+                    border: '1px solid rgba(99,102,241,0.25)',
+                    borderRadius: '10px',
+                    padding: '1rem',
+                    marginBottom: '1rem'
+                  }}>
+                    <p style={{ fontWeight: 600, marginBottom: '0.5rem' }}>
+                      {aiResult.parsed.insuredNotification.subject}
+                    </p>
+                    <div className="ai-analysis-text">{aiResult.parsed.insuredNotification.body}</div>
+                  </div>
+                )}
+
+                {/* Internal audit note — shown only if manual review */}
+                {aiResult.parsed.finalDecision === 'MANUAL_REVIEW' && aiResult.parsed.internalAuditNote && (
+                  <div style={{
+                    background: 'rgba(245,158,11,0.08)',
+                    border: '1px solid rgba(245,158,11,0.3)',
+                    borderRadius: '10px',
+                    padding: '1rem'
+                  }}>
+                    <p style={{ fontWeight: 600, color: '#f59e0b', marginBottom: '0.5rem' }}>📋 Note de révision</p>
+                    <p className="ai-analysis-text">{aiResult.parsed.internalAuditNote}</p>
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* Fallback: raw content display if JSON parse failed */
+              <div className="ai-analysis-text" style={{ whiteSpace: 'pre-wrap', fontSize: '0.85rem' }}>
+                {aiResult.raw.content || JSON.stringify(aiResult.raw, null, 2)}
+              </div>
+            )}
+
+            <p className="ai-status-note" style={{ marginTop: '1.5rem' }}>
+              Un agent humain validera ces informations prochainement.
+              Référence dossier&nbsp;: <strong>{savedSinistre?.id?.slice(-8) || 'N/A'}</strong>
+            </p>
+          </article>
+        </section>
+      )}
+    </main>
+  )
+}

@@ -1,0 +1,61 @@
+<!-- Add these dependencies to your existing pom.xml -->
+<!-- ═══════════════════════════════════════════════════════════════════════ -->
+<!-- Required for NvidiaAIService (WebClient, JSON, multipart upload)       -->
+<!-- ═══════════════════════════════════════════════════════════════════════ -->
+
+<dependencies>
+
+    <!-- Spring Boot Web (already in your project) -->
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+
+    <!-- ★ WebFlux — needed for WebClient (reactive HTTP client) -->
+    <!-- Spring's recommended HTTP client; replaces deprecated RestTemplate -->
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-webflux</artifactId>
+    </dependency>
+
+    <!-- Spring Data MongoDB (already in your project) -->
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-data-mongodb</artifactId>
+    </dependency>
+
+    <!-- ★ Jackson — JSON serialization/deserialization for API payloads -->
+    <!-- Usually transitive via spring-boot-starter-web, listed here explicitly -->
+    <dependency>
+        <groupId>com.fasterxml.jackson.core</groupId>
+        <artifactId>jackson-databind</artifactId>
+    </dependency>
+
+    <!-- ★ Configuration Properties binding (@ConfigurationProperties) -->
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-configuration-processor</artifactId>
+        <optional>true</optional>
+    </dependency>
+
+    <!-- Spring Security (already in your project) -->
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-security</artifactId>
+    </dependency>
+
+    <!-- Lombok (optional but recommended) -->
+    <dependency>
+        <groupId>org.projectlombok</groupId>
+        <artifactId>lombok</artifactId>
+        <optional>true</optional>
+    </dependency>
+
+    <!-- Test -->
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-test</artifactId>
+        <scope>test</scope>
+    </dependency>
+
+</dependencies>
