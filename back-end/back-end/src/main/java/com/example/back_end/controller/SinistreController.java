@@ -31,7 +31,12 @@ public class SinistreController {
             @RequestParam("date") String dateStr,
             @RequestParam(value = "image", required = false) MultipartFile image,
             @RequestParam(value = "images", required = false) MultipartFile[] images,
-            @RequestParam(value = "documents", required = false) MultipartFile[] documents) {
+            @RequestParam(value = "contrat", required = false) MultipartFile contrat,
+            @RequestParam(value = "constat", required = false) MultipartFile constat,
+            @RequestParam(value = "documents", required = false) MultipartFile[] documents,
+            @RequestParam(value = "preClaimAnalysis", required = false) String preClaimAnalysis,
+            @RequestParam(value = "preImageAnalysis", required = false) String preImageAnalysis,
+            @RequestParam(value = "preConstatAnalysis", required = false) String preConstatAnalysis) {
 
         LocalDateTime date;
         try {
@@ -45,7 +50,7 @@ public class SinistreController {
         System.out.println("DEBUG declarer multipart: imageField=" + (image != null && !image.isEmpty()) + " imagesParts="
                 + imageParts.size() + " documentsParts=" + docParts.size());
         Sinistre result = sinistreService.declarerSinistre(cin, typeSinistre, description, lieu, date, image, imageParts,
-                docParts);
+                contrat, constat, docParts, preClaimAnalysis, preImageAnalysis, preConstatAnalysis);
 
         return ResponseEntity.ok(result);
     }

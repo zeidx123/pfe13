@@ -120,6 +120,8 @@ export default function DeclarationSinistrePage() {
 
   const [form, setForm] = useState(() => createInitialForm(selectedType))
   const [photos, setPhotos] = useState([])
+  const [contratFile, setContratFile] = useState(null)
+  const [constatFile, setConstatFile] = useState(null)
   const [documents, setDocuments] = useState([])
   const [isLoading, setIsLoading] = useState(false)
   const [loadingStep, setLoadingStep] = useState('') // message shown during loading
@@ -128,6 +130,8 @@ export default function DeclarationSinistrePage() {
   const [error, setError] = useState('')
   const [userProfile, setUserProfile] = useState(null)
   const photoInputRef = useRef(null)
+  const contratInputRef = useRef(null)
+  const constatInputRef = useRef(null)
   const docInputRef = useRef(null)
 
   // ── Load user profile on mount ──────────────────────────────────────
@@ -171,6 +175,11 @@ export default function DeclarationSinistrePage() {
       setIsLoading(false)
       return
     }
+    if (!contratFile) {
+      setError('Veuillez joindre le contrat d’assurance (PDF/TXT).')
+      setIsLoading(false)
+      return
+    }
 
     const token = localStorage.getItem('token')
     if (!token || !userProfile) {
@@ -182,8 +191,10 @@ export default function DeclarationSinistrePage() {
     try {
       let preImageContent = null
       let preClaimContent = null
+      let preConstatContent = null
       let preImageResponse = null
       let preClaimResponse = null
+      let preConstatResponse = null
       const primaryPhoto = photos.length > 0 && photos[0]?.size > 0 ? photos[0] : null
 
       // ── STEP 1: Analyze image (endpoint dédié) ─────────────────────
@@ -200,39 +211,67 @@ export default function DeclarationSinistrePage() {
         preImageContent = preImageResponse?.content || null
       }
 
-      // ── STEP 2: Analyze claim (pipeline dédié) ──────────────────────
-      setLoadingStep('🧠 Pré-analyse NVIDIA du dossier...')
-      const claimForm = new FormData()
-      claimForm.append(
-        'claimDescription',
-        `Type: ${form.typeSinistre}\nLieu: ${form.lieuIncident}\nDate: ${form.dateIncident}\nDescription: ${form.description}`
-      )
-      claimForm.append('claimType', form.typeSinistre)
-      claimForm.append('contractSummary', form.numeroContrat || '')
-      claimForm.append('insuredId', userProfile.cin || 'unknown')
-      if (primaryPhoto) claimForm.append('damageImage', primaryPhoto, primaryPhoto.name || 'photo.jpg')
-      const claimRes = await axios.post(`${API_BASE}/api/assistant/v1/analyze-claim`, claimForm, {
-        headers: { Authorization: `Bearer ${token}` }
-      })
-      preClaimResponse = claimRes?.data ?? null
-      preClaimContent = preClaimResponse?.content || null
+      // ── STEP 2: Analyze constat (AUTO uniquement) ───────────────────────
+      if (form.typeSinistre === 'AUTO' && constatFile && constatFile.size > 0) {
+        setLoadingStep('🧾 Analyse du constat amiable...')
+        const constatForm = new FormData()
+        constatForm.append('constat', constatFile, constatFile.name || 'constat.pdf')
+        constatForm.append('claimType', form.typeSinistre)
+        constatForm.append(
+          'claimDescription',
+          `Lieu: ${form.lieuIncident}\nDate: ${form.dateIncident}\nDescription: ${form.description}`
+        )
+        const constatRes = await axios.post(`${API_BASE}/api/assistant/v1/analyze-constat`, constatForm, {
+          headers: { Authorization: `Bearer ${token}` }
+        })
+        preConstatResponse = constatRes?.data ?? null
+        preConstatContent = preConstatResponse?.content || null
+      }
 
-      // ── STEP 3: Save sinistre in DB + orchestration ─────────────────
+      // ── STEP 3: Analyze claim (pipeline dédié), 1 retry si échec réseau/API ─
+      setLoadingStep('🧠 Pré-analyse NVIDIA du dossier...')
+      const claimDescriptionForPre = [
+        `Type: ${form.typeSinistre}`,
+        `Lieu: ${form.lieuIncident}`,
+        `Date: ${form.dateIncident}`,
+        `Description: ${form.description}`
+      ].join('\n')
+      const postAnalyzeClaim = () => {
+        const claimForm = new FormData()
+        claimForm.append('claimDescription', claimDescriptionForPre)
+        claimForm.append('claimType', form.typeSinistre)
+        claimForm.append('contractSummary', form.numeroContrat || '')
+        if (contratFile) claimForm.append('legalDocumentText', contratFile.name || 'contrat.pdf')
+        claimForm.append('ragContext', form.typeSinistre === 'AUTO'
+          ? (preConstatContent || (constatFile?.name ? `Constat fourni: ${constatFile.name}` : 'Constat non fourni'))
+          : 'Sinistre hors accident automobile')
+        claimForm.append('insuredId', userProfile.cin || 'unknown')
+        if (primaryPhoto) claimForm.append('damageImage', primaryPhoto, primaryPhoto.name || 'photo.jpg')
+        return axios.post(`${API_BASE}/api/assistant/v1/analyze-claim`, claimForm, {
+          headers: { Authorization: `Bearer ${token}` }
+        })
+      }
+      try {
+        const claimRes = await postAnalyzeClaim()
+        preClaimResponse = claimRes?.data ?? null
+        preClaimContent = preClaimResponse?.content || null
+      } catch (claimErr) {
+        console.warn('Pré-analyse sinistre — nouvel essai…', claimErr)
+        await new Promise((r) => setTimeout(r, 500))
+        const claimRes2 = await postAnalyzeClaim()
+        preClaimResponse = claimRes2?.data ?? null
+        preClaimContent = preClaimResponse?.content || null
+      }
+
+      // ── STEP 4: Save sinistre in DB + orchestration ─────────────────
       setLoadingStep('💾 Enregistrement du sinistre...')
       const formData = new FormData()
       formData.append('cin', userProfile.cin)
       formData.append('typeSinistre', form.typeSinistre)
-      let enrichedDescription = form.description
-      if (preClaimContent || preImageContent) {
-        enrichedDescription += '\n\n--- Pré-analyses IA (endpoints dédiés) ---\n'
-      }
-      if (preClaimContent) {
-        enrichedDescription += `\n[analyze-claim]\n${preClaimContent}\n`
-      }
-      if (preImageContent) {
-        enrichedDescription += `\n[analyze-image]\n${preImageContent}\n`
-      }
-      formData.append('description', enrichedDescription)
+      formData.append('description', form.description)
+      formData.append('preClaimAnalysis', preClaimContent ?? '')
+      formData.append('preImageAnalysis', preImageContent ?? '')
+      formData.append('preConstatAnalysis', preConstatContent ?? '')
       formData.append('lieu', form.lieuIncident)
       formData.append('date', `${form.dateIncident}T00:00:00`)
       // Fichiers : 3e argument = nom de fichier (obligatoire pour que Spring reçoive les parts)
@@ -243,6 +282,12 @@ export default function DeclarationSinistrePage() {
       })
       if (photos.length > 0 && photos[0]?.size > 0) {
         formData.append('image', photos[0], photos[0].name || 'photo.jpg')
+      }
+      if (contratFile && contratFile.size > 0) {
+        formData.append('contrat', contratFile, contratFile.name || 'contrat.pdf')
+      }
+      if (constatFile && constatFile.size > 0) {
+        formData.append('constat', constatFile, constatFile.name || 'constat.pdf')
       }
       documents.forEach((file) => {
         if (file && file.size > 0) {
@@ -280,13 +325,18 @@ export default function DeclarationSinistrePage() {
         raw: { content: sinistreData.aiAnalysis },
         parsed: parsedContent,
         preClaim: preClaimResponse,
-        preImage: preImageResponse
+        preImage: preImageResponse,
+        preConstat: preConstatResponse
       })
 
       setForm(createInitialForm(selectedType))
       setPhotos([])
+      setContratFile(null)
+      setConstatFile(null)
       setDocuments([])
       if (photoInputRef.current) photoInputRef.current.value = ''
+      if (contratInputRef.current) contratInputRef.current.value = ''
+      if (constatInputRef.current) constatInputRef.current.value = ''
       if (docInputRef.current) docInputRef.current.value = ''
 
     } catch (err) {
@@ -399,7 +449,36 @@ export default function DeclarationSinistrePage() {
               </label>
 
               <label>
-                📄 Documents (contrat, facture...)
+                📘 Contrat d&apos;assurance (obligatoire)
+                <input
+                  ref={contratInputRef}
+                  type="file"
+                  accept=".pdf,.txt,application/pdf,text/plain"
+                  onChange={e => setContratFile(e.target.files?.[0] || null)}
+                  required
+                />
+                <small style={{ color: contratFile ? '#22c55e' : 'inherit' }}>
+                  {contratFile ? `✅ ${contratFile.name}` : 'Ajoutez votre contrat pour calculer la couverture et l’indemnisation'}
+                </small>
+              </label>
+
+              {form.typeSinistre === 'AUTO' && (
+                <label>
+                  🧾 Constat amiable (optionnel pour accident voiture)
+                  <input
+                    ref={constatInputRef}
+                    type="file"
+                    accept=".pdf,.txt,application/pdf,text/plain,image/*"
+                    onChange={e => setConstatFile(e.target.files?.[0] || null)}
+                  />
+                  <small style={{ color: constatFile ? '#22c55e' : 'inherit' }}>
+                    {constatFile ? `✅ ${constatFile.name}` : 'Optionnel : améliore la validation de la déclaration en cas d’accident'}
+                  </small>
+                </label>
+              )}
+
+              <label>
+                📄 Pièces complémentaires (facture, devis...)
                 <input
                   ref={docInputRef}
                   type="file"
@@ -434,18 +513,23 @@ export default function DeclarationSinistrePage() {
       {/* ── AI Result: pré-analyses + synthèse finale ── */}
       {aiResult && (
         <section className="section container">
-          {(aiResult.preClaim || aiResult.preImage) && (
-            <div className="pre-analysis-section">
+          {(aiResult.preClaim || aiResult.preImage || aiResult.preConstat) && (
+            <div className="pre-analysis-section pre-analysis-section--wide">
               <h3 className="pre-analysis-section-title">🔬 Pré-analyses NVIDIA (étapes intermédiaires)</h3>
-              <p className="text-muted" style={{ margin: '-0.5rem 0 1rem', fontSize: '0.95rem' }}>
-                Réponses des endpoints <code>analyze-claim</code> et <code>analyze-image</code> avant
-                l&apos;enregistrement définitif du dossier.
+              <p className="text-muted pre-analysis-section-lead">
+                Pré-analyse sinistre, analyse du constat et analyse de l&apos;image sont affichées <strong>séparément</strong> ci-dessous.
+                La <strong>synthèse finale</strong> (plus bas) combine ces résultats avec votre déclaration.
               </p>
-              <div className="pre-analysis-grid">
+              <div className="pre-analysis-grid pre-analysis-grid--split">
                 <PreAnalysisCard
                   title="📋 Pré-analyse sinistre"
                   subtitle="POST /api/assistant/v1/analyze-claim — pipeline couverture + synthèse"
                   response={aiResult.preClaim}
+                />
+                <PreAnalysisCard
+                  title="🧾 Analyse du constat (responsabilité)"
+                  subtitle="POST /api/assistant/v1/analyze-constat — validité et qui est en tort"
+                  response={aiResult.preConstat}
                 />
                 <PreAnalysisCard
                   title="🖼️ Analyse de l’image"
@@ -469,6 +553,28 @@ export default function DeclarationSinistrePage() {
 
             {aiResult.parsed ? (
               <div className="ai-result-content">
+                {(aiResult.parsed.executiveSummary || (Array.isArray(aiResult.parsed.synthesisBullets) && aiResult.parsed.synthesisBullets.length)) && (
+                  <div className="ai-synthesis-block">
+                    {aiResult.parsed.executiveSummary && (
+                      <>
+                        <p className="ai-synthesis-block__label">Synthèse (pré-analyse sinistre + analyse image)</p>
+                        <div className="ai-synthesis-block__summary">{aiResult.parsed.executiveSummary}</div>
+                      </>
+                    )}
+                    {Array.isArray(aiResult.parsed.synthesisBullets) && aiResult.parsed.synthesisBullets.length > 0 && (
+                      <ul className="ai-synthesis-block__bullets">
+                        {aiResult.parsed.synthesisBullets.map((b, i) => (
+                          <li key={i}>{b}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                )}
+                {(aiResult.parsed.liabilityConclusion || aiResult.parsed.insuredAtFault !== undefined) && (
+                  <div className="ai-confidence-badge" style={{ marginBottom: '1rem', background: 'rgba(245,158,11,0.12)' }}>
+                    Responsabilité : <strong>{aiResult.parsed.liabilityConclusion || (aiResult.parsed.insuredAtFault ? 'Assuré en tort' : 'Assuré non en tort')}</strong>
+                  </div>
+                )}
                 {/* Decision badge */}
                 {decisionInfo && (
                   <div style={{

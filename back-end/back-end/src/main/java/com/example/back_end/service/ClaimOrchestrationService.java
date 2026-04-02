@@ -5,6 +5,8 @@ import com.example.back_end.config.NvidiaModel;
 import com.example.back_end.config.NvidiaProperties;
 import com.example.back_end.dto.NvidiaRequest;
 import com.example.back_end.dto.NvidiaResponse;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -17,6 +19,7 @@ import org.springframework.stereotype.Service;
 public class ClaimOrchestrationService {
 
     private static final Logger log = LoggerFactory.getLogger(ClaimOrchestrationService.class);
+    private static final ObjectMapper PRE_ANALYSIS_MAPPER = new ObjectMapper();
 
     private final NvidiaAIService aiService;
     private final NvidiaPromptBuilder promptBuilder;
@@ -125,6 +128,105 @@ public class ClaimOrchestrationService {
                 claimJson, "{}".equals(imageJson) ? null : imageJson,
                 "Orchestrateur NVIDIA: " + finalDecision.getErrorMessage());
         return NvidiaResponse.success("assurgo-local-fallback", json);
+    }
+
+    /**
+     * Synthèse finale : un seul appel orchestrateur, en s'appuyant sur les sorties
+     * {@code analyze-claim} et {@code analyze-image} (texte brut), sans refaire agents 1 et 2.
+     */
+    public NvidiaResponse processFinalSynthesisFromPreAnalyses(
+            String claimDescription,
+            String claimType,
+            String contractSummary,
+            String insuredId,
+            String supportingDocumentsText,
+            String preClaimRaw,
+            String preImageRaw,
+            String preConstatRaw) {
+        long start = System.currentTimeMillis();
+        log.info("[Orchestrator] Final synthesis from pré-analyses (insuredId={})", insuredId);
+
+        NvidiaModel primaryChat = props.getDefaultChatModel();
+        NvidiaModel fastChat = props.getFastFallbackChatModel();
+        if (primaryChat == null) {
+            log.error("[Orchestrator] Default chat model is NULL.");
+            return NvidiaResponse.error("none", "Configuration error: default chat model not found", 500);
+        }
+
+        String supportTrunc = truncate(supportingDocumentsText, props.getMaxSupportingDocChars());
+        String docExcerpt = buildOrchestratorDocExcerpt(supportTrunc);
+
+        String claimSlot = wrapPreAnalysisSlot("analyze-claim", preClaimRaw);
+        String imageSlot = wrapPreAnalysisSlot("analyze-image", preImageRaw);
+        String constatSlot = wrapPreAnalysisSlot("analyze-constat", preConstatRaw);
+
+        NvidiaResponse finalDecision = runFinalSynthesisOrchestratorStep(claimDescription, claimSlot, imageSlot, constatSlot,
+                claimType, insuredId, docExcerpt, primaryChat);
+
+        if (!finalDecision.isSuccess() && !primaryChat.equals(fastChat)) {
+            log.warn("[Orchestrator] Final synthesis retry with fast model...");
+            finalDecision = runFinalSynthesisOrchestratorStep(claimDescription, claimSlot, imageSlot, constatSlot, claimType,
+                    insuredId, docExcerpt, fastChat);
+        }
+
+        long duration = System.currentTimeMillis() - start;
+        if (finalDecision.isSuccess()) {
+            log.info("[Orchestrator] Final synthesis SUCCESS in {}ms", duration);
+            return finalDecision;
+        }
+
+        log.error("[Orchestrator] Final synthesis FAILED: {}", finalDecision.getErrorMessage());
+        String json = fallbackService.buildFallbackOrchestratorJson(claimDescription, claimType, claimSlot,
+                imageSlot, "Synthèse finale: " + finalDecision.getErrorMessage());
+        return NvidiaResponse.success("assurgo-local-fallback", json);
+    }
+
+    private static String wrapPreAnalysisSlot(String source, String raw) {
+        try {
+            ObjectNode n = PRE_ANALYSIS_MAPPER.createObjectNode();
+            n.put("source", source);
+            if (raw == null || raw.isBlank()) {
+                n.put("note", "Non disponible — pré-analyse non fournie ou vide.");
+                return PRE_ANALYSIS_MAPPER.writeValueAsString(n);
+            }
+            n.put("rawContent", truncate(raw, 14000));
+            return PRE_ANALYSIS_MAPPER.writeValueAsString(n);
+        } catch (Exception e) {
+            log.warn("wrapPreAnalysisSlot {}: {}", source, e.getMessage());
+            return "{\"source\":\"" + source + "\",\"note\":\"erreur encodage\"}";
+        }
+    }
+
+    private NvidiaResponse runFinalSynthesisOrchestratorStep(String claimDescription, String claimJson,
+            String imageJson, String constatJson, String claimType, String insuredId, String documentsExcerpt, NvidiaModel chatModel) {
+        NvidiaRequest orchReq = NvidiaRequest.builder()
+                .model(chatModel)
+                .systemPrompt(AssurGoSystemPrompts.FINAL_SYNTHESIS_FROM_PRE_ANALYSES)
+                .userPrompt(promptBuilder.buildFinalSynthesisFromPreAnalysesPrompt(claimDescription, claimJson,
+                        imageJson, constatJson, claimType, insuredId, documentsExcerpt))
+                .temperature(0.05)
+                .maxTokens(3600)
+                .build();
+        return aiService.call(orchReq);
+    }
+
+    public NvidiaResponse analyzeConstatText(String claimDescription, String claimType, String constatText) {
+        NvidiaModel model = props.getDefaultChatModel();
+        if (model == null) {
+            return NvidiaResponse.error("none", "Configuration error: default chat model not found", 500);
+        }
+        String prompt = "=== TYPE SINISTRE ===\n" + (claimType != null ? claimType : "AUTO") + "\n\n"
+                + "=== DÉCLARATION ASSURÉ ===\n" + (claimDescription != null ? claimDescription : "(non fournie)") + "\n\n"
+                + "=== CONSTAT EXTRAIT ===\n" + (constatText != null ? truncate(constatText, 12000) : "(vide)");
+        NvidiaResponse r = quickChat(model, AssurGoSystemPrompts.CONSTAT_ANALYSIS, prompt);
+        if (r.isSuccess()) {
+            return r;
+        }
+        NvidiaModel fast = props.getFastFallbackChatModel();
+        if (fast != null && !fast.equals(model)) {
+            return quickChat(fast, AssurGoSystemPrompts.CONSTAT_ANALYSIS, prompt);
+        }
+        return r;
     }
 
     private NvidiaResponse runClaimAnalysisStep(String claimDescription, String claimType,

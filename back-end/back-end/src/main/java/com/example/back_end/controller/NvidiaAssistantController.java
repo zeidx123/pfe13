@@ -4,10 +4,13 @@ import com.example.back_end.config.AssurGoSystemPrompts;
 import com.example.back_end.config.NvidiaModel;
 import com.example.back_end.dto.NvidiaResponse;
 import com.example.back_end.service.ClaimOrchestrationService;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.text.PDFTextStripper;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import java.util.Map;
 
@@ -108,6 +111,23 @@ public class NvidiaAssistantController {
     }
 
     // ── 4. Document extraction ─────────────────────────────────────────────────
+    @PostMapping("/analyze-constat")
+    public ResponseEntity<NvidiaResponse> analyzeConstat(
+            @RequestParam("constat") MultipartFile constat,
+            @RequestParam(defaultValue = "AUTO") String claimType,
+            @RequestParam(defaultValue = "") String claimDescription) throws Exception {
+        String constatText = extractPlainTextFromMultipart(constat);
+        if (constatText.isBlank()) {
+            return ResponseEntity.ok(NvidiaResponse.success("assurgo-constat-parser",
+                    "{\"isConstatValid\":false,\"validityReason\":\"Constat illisible ou non exploitable\","
+                            + "\"liabilityDecision\":\"INDETERMINEE\",\"responsibilityExplanation\":\"Impossible de déterminer la responsabilité avec le fichier fourni\","
+                            + "\"confidenceScore\":0.2,\"missingInformation\":[\"Constat lisible (PDF/TXT) ou photos plus nettes\"]}"));
+        }
+        NvidiaResponse response = orchestrationService.analyzeConstatText(claimDescription, claimType, constatText);
+        return ResponseEntity.ok(response);
+    }
+
+    // ── 5. Document extraction ─────────────────────────────────────────────────
     // Route: POST http://localhost:8080/api/assistant/v1/extract-document
     @PostMapping("/extract-document")
     public ResponseEntity<NvidiaResponse> extractDocument(
@@ -117,10 +137,34 @@ public class NvidiaAssistantController {
         return ResponseEntity.ok(response);
     }
 
-    // ── 5. Text embedding ─────────────────────────────────────────────────────
+    // ── 6. Text embedding ─────────────────────────────────────────────────────
     // Route: POST http://localhost:8080/api/assistant/v1/embed
     @PostMapping("/embed")
     public ResponseEntity<NvidiaResponse> embed(@RequestParam String text) {
         return ResponseEntity.ok(orchestrationService.embed(text));
+    }
+
+    private static String extractPlainTextFromMultipart(MultipartFile file) {
+        try {
+            String ct = file.getContentType();
+            String name = file.getOriginalFilename() != null ? file.getOriginalFilename() : "";
+            byte[] bytes = file.getBytes();
+            boolean isPdf = (ct != null && "application/pdf".equalsIgnoreCase(ct))
+                    || name.toLowerCase().endsWith(".pdf");
+            if (isPdf) {
+                try (PDDocument pdf = PDDocument.load(bytes)) {
+                    PDFTextStripper stripper = new PDFTextStripper();
+                    return stripper.getText(pdf);
+                }
+            }
+            boolean isText = (ct != null && ct.toLowerCase().startsWith("text/"))
+                    || name.toLowerCase().endsWith(".txt");
+            if (isText) {
+                return new String(bytes, StandardCharsets.UTF_8);
+            }
+        } catch (Exception ignored) {
+            // keep blank => handled by caller
+        }
+        return "";
     }
 }

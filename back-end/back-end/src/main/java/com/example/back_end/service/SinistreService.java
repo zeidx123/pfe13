@@ -37,13 +37,15 @@ public class SinistreService {
     }
 
     public Sinistre declarerSinistre(String cin, String typeSinistre, String description, String lieu,
-            LocalDateTime date, MultipartFile image, List<MultipartFile> images, List<MultipartFile> documents) {
+            LocalDateTime date, MultipartFile image, List<MultipartFile> images, MultipartFile contrat,
+            MultipartFile constat, List<MultipartFile> documents,
+            String preClaimAnalysis, String preImageAnalysis, String preConstatAnalysis) {
         System.out.println("DEBUG SINISTRE: Debut declaration pour CIN=" + cin);
 
         try {
             MultipartFile primaryImage = resolvePrimaryImage(image, images);
-            String supportingExtract = buildSupportingDocumentsExtract(documents);
-            List<String> pieceNoms = collectOriginalFilenames(documents);
+            String supportingExtract = buildSupportingDocumentsExtract(contrat, constat, documents);
+            List<String> pieceNoms = collectOriginalFilenames(contrat, constat, documents);
 
             // 1. Trouver l'utilisateur
             List<Utilisateur> users = utilisateurRepository.findByCin(cin);
@@ -56,20 +58,25 @@ public class SinistreService {
                 java.util.List<ContratReference> contrats = contratReferenceRepository
                         .findByCinOrderByDateFinContratDesc(user.getCin());
                 if (!contrats.isEmpty()) {
-                    ContratReference contrat = contrats.get(0); // take the latest contract
-                    if (contrat.getNumeroContrat() != null) {
-                        contractNum = contrat.getNumeroContrat();
+                    ContratReference contratRef = contrats.get(0); // take the latest contract
+                    if (contratRef.getNumeroContrat() != null) {
+                        contractNum = contratRef.getNumeroContrat();
                     }
-                    if (contrat.getContenuContrat() != null) {
-                        contractContent = contrat.getContenuContrat();
+                    if (contratRef.getContenuContrat() != null) {
+                        contractContent = contratRef.getContenuContrat();
                     }
                 }
             }
 
+            String uploadedContractText = extractPlainTextFromMultipart(contrat);
+            String contractForAi = uploadedContractText != null && !uploadedContractText.isBlank()
+                    ? uploadedContractText
+                    : contractContent;
+
             // 2. Lancer l'analyse (description enrichie lieu/date pour cohérence agents)
             String declarationBlock = buildDeclarationForAi(description, lieu, date);
-            String aiAnalysis = orchestratorAgent.processClaim(declarationBlock, primaryImage, contractContent,
-                    typeSinistre, supportingExtract, cin);
+            String aiAnalysis = orchestratorAgent.processClaim(declarationBlock, primaryImage, contractForAi,
+                    typeSinistre, supportingExtract, cin, preClaimAnalysis, preImageAnalysis, preConstatAnalysis);
 
             // 3. Score
             int score = extractScore(aiAnalysis);
@@ -151,8 +158,17 @@ public class SinistreService {
         return null;
     }
 
-    private static List<String> collectOriginalFilenames(List<MultipartFile> documents) {
+    private static List<String> collectOriginalFilenames(MultipartFile contrat, MultipartFile constat,
+            List<MultipartFile> documents) {
         List<String> noms = new ArrayList<>();
+        if (contrat != null && !contrat.isEmpty()) {
+            String n = contrat.getOriginalFilename();
+            noms.add(n != null && !n.isBlank() ? n : "contrat");
+        }
+        if (constat != null && !constat.isEmpty()) {
+            String n = constat.getOriginalFilename();
+            noms.add(n != null && !n.isBlank() ? n : "constat");
+        }
         if (documents == null) {
             return noms;
         }
@@ -165,27 +181,36 @@ public class SinistreService {
         return noms;
     }
 
-    private static String buildSupportingDocumentsExtract(List<MultipartFile> documents) {
-        if (documents == null || documents.isEmpty()) {
-            return "";
-        }
+    private static String buildSupportingDocumentsExtract(MultipartFile contrat, MultipartFile constat,
+            List<MultipartFile> documents) {
         StringBuilder sb = new StringBuilder();
-        for (MultipartFile doc : documents) {
-            if (doc == null || doc.isEmpty()) {
-                continue;
+        appendExtract(sb, contrat, "Contrat d'assurance fourni");
+        appendExtract(sb, constat, "Constat amiable fourni");
+        if (documents != null) {
+            for (MultipartFile doc : documents) {
+                appendExtract(sb, doc, "Pièce jointe");
             }
-            String name = doc.getOriginalFilename() != null ? doc.getOriginalFilename() : "fichier";
-            String extracted = extractPlainTextFromMultipart(doc);
-            if (!extracted.isBlank()) {
-                sb.append("--- Fichier: ").append(name).append(" ---\n");
-                sb.append(extracted.trim()).append("\n\n");
-            }
+        }
+        if (sb.length() == 0) {
+            return "";
         }
         String full = sb.toString();
         if (full.length() > MAX_SUPPORTING_DOC_CHARS) {
             return full.substring(0, MAX_SUPPORTING_DOC_CHARS) + "\n… [extrait tronqué pour limite de contexte IA]";
         }
         return full;
+    }
+
+    private static void appendExtract(StringBuilder sb, MultipartFile file, String label) {
+        if (file == null || file.isEmpty()) {
+            return;
+        }
+        String name = file.getOriginalFilename() != null ? file.getOriginalFilename() : "fichier";
+        String extracted = extractPlainTextFromMultipart(file);
+        if (!extracted.isBlank()) {
+            sb.append("--- ").append(label).append(" (").append(name).append(") ---\n");
+            sb.append(extracted.trim()).append("\n\n");
+        }
     }
 
     private static String buildDeclarationForAi(String description, String lieu, LocalDateTime date) {

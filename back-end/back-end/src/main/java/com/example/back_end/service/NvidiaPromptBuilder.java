@@ -101,6 +101,49 @@ public class NvidiaPromptBuilder {
     }
 
     /**
+     * Même structure que {@link #buildOrchestratorPrompt} mais intitulés alignés avec la synthèse à partir des
+     * pré-analyses ({@code CLAIM_ANALYSIS_RESULT} / {@code IMAGE_ANALYSIS_RESULT}).
+     */
+    public String buildFinalSynthesisFromPreAnalysesPrompt(
+            String insuredDeclaration,
+            String claimAnalysisResultJson,
+            String imageAnalysisResultJson,
+            String constatAnalysisResultJson,
+            String claimTypeForDisplay,
+            String insuredId,
+            String documentsExcerpt) {
+        String safeDecl = insuredDeclaration != null && !insuredDeclaration.isBlank() ? insuredDeclaration
+                : "(aucune description détaillée)";
+        String safeDocs = documentsExcerpt != null && !documentsExcerpt.isBlank() ? documentsExcerpt
+                : "(aucun texte extrait des pièces jointes)";
+        String claimSlot = claimAnalysisResultJson != null && !claimAnalysisResultJson.isBlank()
+                ? claimAnalysisResultJson
+                : "{\"source\":\"analyze-claim\",\"note\":\"Non disponible\"}";
+        String imageSlot = imageAnalysisResultJson != null && !imageAnalysisResultJson.isBlank()
+                ? imageAnalysisResultJson
+                : "{\"source\":\"analyze-image\",\"note\":\"Non disponible\"}";
+        String constatSlot = constatAnalysisResultJson != null && !constatAnalysisResultJson.isBlank()
+                ? constatAnalysisResultJson
+                : "{\"source\":\"analyze-constat\",\"note\":\"Non disponible\"}";
+
+        return "=== ASSURGO — SYNTHÈSE FINALE (pré-analyses déjà produites) ===\n" +
+                "Type de sinistre: " + (claimTypeForDisplay != null ? claimTypeForDisplay : "NON PRÉCISÉ") + "\n" +
+                "Référence assuré / dossier (interne): " + (insuredId != null ? insuredId : "N/A") + "\n\n" +
+                "=== DÉCLARATION DE L'ASSURÉ (champ texte formulaire) ===\n" +
+                safeDecl + "\n\n" +
+                "=== EXTRAITS DES PIÈCES JOINTES (factures, constats, PDF, etc.) ===\n" +
+                safeDocs + "\n\n" +
+                "=== CLAIM_ANALYSIS_RESULT (JSON — sortie analyze-claim, champ rawContent ou note) ===\n" +
+                claimSlot + "\n\n" +
+                "=== IMAGE_ANALYSIS_RESULT (JSON — sortie analyze-image, champ rawContent ou note) ===\n" +
+                imageSlot + "\n\n" +
+                "=== CONSTAT_ANALYSIS_RESULT (JSON — sortie analyze-constat, champ rawContent ou note) ===\n" +
+                constatSlot + "\n\n" +
+                "---\n" +
+                "Produis l'objet JSON final demandé par le prompt système (executiveSummary obligatoire, champs décision).";
+    }
+
+    /**
      * Builds the RAG ranker prompt.
      */
     public String buildRagRankerPrompt(String claimDescription, String[] chunks) {
